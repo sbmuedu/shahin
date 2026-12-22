@@ -139,18 +139,21 @@ def telegram_webhook():
         return jsonify({"ok": True})
 
     if allowed_id and chat_id != allowed_id:
-        reply_text = "Unauthorized user."
+        reply_text = f"Unauthorized user. Your chat ID is {chat_id}"
     else:
         try:
             reply_text = run_shahin_agent(text)
         except Exception as e:
             reply_text = f"Agent error: {str(e)}"
 
-    requests.post(
+    resp = requests.post(
         f"https://telegram.org{bot_token}/sendMessage",
         json={"chat_id": chat_id, "text": reply_text},
         timeout=15,
     )
+    if not resp.ok:
+        print("Telegram sendMessage failed:", resp.status_code, resp.text)
+
     return jsonify({"ok": True})
 
 @app.route("/agent", methods=["POST"])
