@@ -1,2 +1,6 @@
 fastmcp
 mysql-connector-python
+flask
+pymysql
+gunicorn
+cryptography
