@@ -5,3 +5,4 @@ pymysql
 gunicorn
 cryptography
 certifi
+google-genai
