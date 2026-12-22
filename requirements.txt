@@ -6,3 +6,4 @@ gunicorn
 cryptography
 certifi
 google-genai
+requests
