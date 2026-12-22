@@ -146,13 +146,17 @@ def telegram_webhook():
         except Exception as e:
             reply_text = f"Agent error: {str(e)}"
 
-    resp = requests.post(
-        f"https://telegram.org{bot_token}/sendMessage",
-        json={"chat_id": chat_id, "text": reply_text},
-        timeout=15,
-    )
-    if not resp.ok:
-        print("Telegram sendMessage failed:", resp.status_code, resp.text)
+    try:
+        tg_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+        resp = requests.post(
+            tg_url,
+            json={"chat_id": chat_id, "text": reply_text},
+            timeout=15,
+        )
+        if not resp.ok:
+            print("Telegram API error:", resp.status_code, resp.text)
+    except Exception as e:
+        print("Telegram request exception:", str(e))
 
     return jsonify({"ok": True})
 
