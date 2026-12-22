@@ -4,3 +4,4 @@ flask
 pymysql
 gunicorn
 cryptography
+certifi
