@@ -89,10 +89,12 @@ def ask_agent():
     if not api_key:
         return jsonify({"error": "GEMINI_API_KEY is not set on Render"}), 500
 
+    model_name = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model=model_name,
             contents=prompt,
             config=types.GenerateContentConfig(
                 system_instruction=(
