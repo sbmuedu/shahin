@@ -1,4 +1,5 @@
 import os
+import requests
 import pymysql
 import certifi
 from flask import Flask, jsonify, request, send_from_directory
@@ -35,7 +36,7 @@ def is_authorized():
 
 @app.before_request
 def check_auth():
-    if request.path in ["/", "/health"] or request.method == "OPTIONS":
+    if request.path in ["/", "/health", "/telegram"] or request.method == "OPTIONS":
         return None
     if not is_authorized():
         return jsonify({"error": "Unauthorized: Invalid or missing password"}), 401
@@ -87,7 +88,36 @@ def remove_item(item_id: int) -> dict:
     finally:
         conn.close()
 
-# --- Web & API Routes ---
+def run_shahin_agent(prompt: str, history: list = None) -> str:
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return "Error: GEMINI_API_KEY is not set on Render."
+
+    model_name = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+    contents = []
+    for turn in (history or [])[-10:]:
+        role = "user" if turn.get("role") == "user" else "model"
+        text = (turn.get("text") or "").strip()
+        if text:
+            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=text)]))
+    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt)]))
+
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
+        model=model_name,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=(
+                "You are Shahin, a helpful AI agent connected to a live TiDB database. "
+                "Use your tools to read, add, update, or delete items whenever asked. "
+                "Keep answers concise and clear."
+            ),
+            tools=[list_items, create_item, edit_item, remove_item],
+        ),
+    )
+    return response.text or "Done."
+
+# --- Web, API & Telegram Routes ---
 @app.route("/")
 def index():
     return send_from_directory(BASE_DIR, "index.html")
@@ -96,6 +126,33 @@ def index():
 def health():
     return jsonify({"status": "ok", "service": "shahin-api", "database": "test"})
 
+@app.route("/telegram", methods=["POST"])
+def telegram_webhook():
+    bot_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    allowed_id = (os.environ.get("TELEGRAM_ALLOWED_CHAT_ID") or "").strip()
+    update = request.get_json(silent=True) or {}
+    message = update.get("message") or {}
+    chat_id = str((message.get("chat") or {}).get("id") or "")
+    text = (message.get("text") or "").strip()
+
+    if not bot_token or not chat_id or not text:
+        return jsonify({"ok": True})
+
+    if allowed_id and chat_id != allowed_id:
+        reply_text = "Unauthorized user."
+    else:
+        try:
+            reply_text = run_shahin_agent(text)
+        except Exception as e:
+            reply_text = f"Agent error: {str(e)}"
+
+    requests.post(
+        f"https://telegram.org{bot_token}/sendMessage",
+        json={"chat_id": chat_id, "text": reply_text},
+        timeout=15,
+    )
+    return jsonify({"ok": True})
+
 @app.route("/agent", methods=["POST"])
 def ask_agent():
     data = request.get_json(silent=True) or {}
@@ -103,36 +160,9 @@ def ask_agent():
     history = data.get("history") or []
     if not prompt:
         return jsonify({"error": "Message is required"}), 400
-
-    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not api_key:
-        return jsonify({"error": "GEMINI_API_KEY is not set on Render"}), 500
-
-    model_name = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
-
-    contents = []
-    for turn in history[-10:]:
-        role = "user" if turn.get("role") == "user" else "model"
-        text = (turn.get("text") or "").strip()
-        if text:
-            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=text)]))
-    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt)]))
-
     try:
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=model_name,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=(
-                    "You are Shahin, a helpful AI agent connected to a live TiDB database. "
-                    "Use your tools to read, add, update, or delete items whenever asked. "
-                    "Remember context from earlier in the conversation. Keep answers concise."
-                ),
-                tools=[list_items, create_item, edit_item, remove_item],
-            ),
-        )
-        return jsonify({"reply": response.text})
+        reply = run_shahin_agent(prompt, history)
+        return jsonify({"reply": reply})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
