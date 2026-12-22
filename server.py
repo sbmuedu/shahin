@@ -1,7 +1,7 @@
 import os
 import pymysql
 import certifi
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 
 app = Flask(__name__)
 
@@ -24,6 +24,10 @@ def get_db_connection():
     )
 
 @app.route("/")
+def index():
+    return send_from_directory(".", "index.html")
+
+@app.route("/health")
 def health():
     return jsonify({"status": "ok", "service": "shahin-api", "database": "test"})
 
@@ -111,4 +115,3 @@ def delete_item(item_id):
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
-
