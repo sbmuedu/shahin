@@ -26,6 +26,20 @@ def get_db_connection():
         cursorclass=pymysql.cursors.DictCursor,
     )
 
+def is_authorized():
+    expected = (os.environ.get("APP_PASSWORD") or "").strip()
+    if not expected:
+        return True
+    provided = (request.headers.get("X-App-Password") or "").strip()
+    return provided == expected
+
+@app.before_request
+def check_auth():
+    if request.path in ["/", "/health"] or request.method == "OPTIONS":
+        return None
+    if not is_authorized():
+        return jsonify({"error": "Unauthorized: Invalid or missing password"}), 401
+
 # --- AI Agent Database Tools ---
 def list_items() -> list:
     """Fetch all items currently saved in the TiDB items table."""
@@ -78,10 +92,15 @@ def remove_item(item_id: int) -> dict:
 def index():
     return send_from_directory(BASE_DIR, "index.html")
 
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok", "service": "shahin-api", "database": "test"})
+
 @app.route("/agent", methods=["POST"])
 def ask_agent():
     data = request.get_json(silent=True) or {}
     prompt = (data.get("message") or "").strip()
+    history = data.get("history") or []
     if not prompt:
         return jsonify({"error": "Message is required"}), 400
 
@@ -91,16 +110,24 @@ def ask_agent():
 
     model_name = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
 
+    contents = []
+    for turn in history[-10:]:
+        role = "user" if turn.get("role") == "user" else "model"
+        text = (turn.get("text") or "").strip()
+        if text:
+            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=text)]))
+    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=prompt)]))
+
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
             model=model_name,
-            contents=prompt,
+            contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=(
                     "You are Shahin, a helpful AI agent connected to a live TiDB database. "
                     "Use your tools to read, add, update, or delete items whenever asked. "
-                    "Keep answers concise and clear."
+                    "Remember context from earlier in the conversation. Keep answers concise."
                 ),
                 tools=[list_items, create_item, edit_item, remove_item],
             ),
