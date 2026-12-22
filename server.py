@@ -25,7 +25,7 @@ def get_db_connection():
 
 @app.route("/")
 def health():
-    return jsonify({"status": "ok", "database": "test"})
+    return jsonify({"status": "ok", "service": "shahin-api", "database": "test"})
 
 @app.route("/items", methods=["GET"])
 def get_items():
@@ -33,27 +33,21 @@ def get_items():
         conn = get_db_connection()
         try:
             with conn.cursor() as cursor:
-                cursor.execute("SELECT * FROM items")
+                cursor.execute("SELECT * FROM items ORDER BY id DESC")
                 rows = cursor.fetchall()
             return jsonify(rows)
         finally:
             conn.close()
-    except Exception as e:
-        return jsonify({
-            "error": str(e),
-            "type": type(e).__name__,
-            "host_used": os.environ.get("TIDB_HOST"),
-            "user_used": os.environ.get("TIDB_USER"),
-            "db_used": os.environ.get("TIDB_DB_NAME")
-        }), 500
+    except Exception:
+        return jsonify({"error": "Failed to fetch items"}), 500
 
 @app.route("/items", methods=["POST"])
 def add_item():
-    data = request.get_json() or {}
-    name = data.get("name")
-    description = data.get("description", "")
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    description = (data.get("description") or "").strip()
     if not name:
-        return jsonify({"error": "name is required"}), 400
+        return jsonify({"error": "Field 'name' is required"}), 400
 
     try:
         conn = get_db_connection()
@@ -63,12 +57,56 @@ def add_item():
                     "INSERT INTO items (name, description) VALUES (%s, %s)",
                     (name, description),
                 )
+                new_id = cursor.lastrowid
             conn.commit()
-            return jsonify({"message": "Item added"}), 201
+            return jsonify({"message": "Item added", "id": new_id}), 201
         finally:
             conn.close()
-    except Exception as e:
-        return jsonify({"error": str(e), "type": type(e).__name__}), 500
+    except Exception:
+        return jsonify({"error": "Failed to add item"}), 500
+
+@app.route("/items/<int:item_id>", methods=["PUT"])
+def update_item(item_id):
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    description = (data.get("description") or "").strip()
+    if not name:
+        return jsonify({"error": "Field 'name' is required"}), 400
+
+    try:
+        conn = get_db_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE items SET name = %s, description = %s WHERE id = %s",
+                    (name, description, item_id),
+                )
+                updated = cursor.rowcount
+            conn.commit()
+            if updated == 0:
+                return jsonify({"error": "Item not found"}), 404
+            return jsonify({"message": "Item updated", "id": item_id})
+        finally:
+            conn.close()
+    except Exception:
+        return jsonify({"error": "Failed to update item"}), 500
+
+@app.route("/items/<int:item_id>", methods=["DELETE"])
+def delete_item(item_id):
+    try:
+        conn = get_db_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("DELETE FROM items WHERE id = %s", (item_id,))
+                deleted = cursor.rowcount
+            conn.commit()
+            if deleted == 0:
+                return jsonify({"error": "Item not found"}), 404
+            return jsonify({"message": "Item deleted", "id": item_id})
+        finally:
+            conn.close()
+    except Exception:
+        return jsonify({"error": "Failed to delete item"}), 500
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
