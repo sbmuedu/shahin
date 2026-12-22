@@ -1,19 +1,18 @@
 import os
-import ssl
 import pymysql
+import certifi
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
 def get_db_connection():
-    ssl_ctx = ssl.create_default_context()
     return pymysql.connect(
         host=os.environ.get("TIDB_HOST"),
         port=int(os.environ.get("TIDB_PORT", 4000)),
         user=os.environ.get("TIDB_USER"),
         password=os.environ.get("TIDB_PASSWORD"),
         database=os.environ.get("TIDB_DB_NAME", "test"),
-        ssl=ssl_ctx,
+        ssl={"ca": certifi.where()},
         cursorclass=pymysql.cursors.DictCursor,
     )
 
