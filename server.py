@@ -2,8 +2,11 @@ import os
 import pymysql
 import certifi
 from flask import Flask, jsonify, request, send_from_directory
+from google import genai
+from google.genai import types
 
 app = Flask(__name__)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def get_db_connection():
     host = (os.environ.get("TIDB_HOST") or "").strip().replace("https://", "").replace("http://", "").split(":")[0]
@@ -23,25 +26,91 @@ def get_db_connection():
         cursorclass=pymysql.cursors.DictCursor,
     )
 
+# --- AI Agent Database Tools ---
+def list_items() -> list:
+    """Fetch all items currently saved in the TiDB items table."""
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT id, title, details, CAST(created_at AS CHAR) AS created_at FROM items ORDER BY id DESC")
+            return cursor.fetchall()
+    finally:
+        conn.close()
+
+def create_item(title: str, details: str = "") -> dict:
+    """Insert a new item into the TiDB items table."""
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("INSERT INTO items (title, details) VALUES (%s, %s)", (title, details))
+            new_id = cursor.lastrowid
+        conn.commit()
+        return {"status": "created", "id": new_id, "title": title}
+    finally:
+        conn.close()
+
+def edit_item(item_id: int, title: str, details: str = "") -> dict:
+    """Update an existing item's title and details by its numeric ID."""
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("UPDATE items SET title = %s, details = %s WHERE id = %s", (title, details, item_id))
+            updated = cursor.rowcount
+        conn.commit()
+        return {"status": "updated" if updated else "not_found", "id": item_id}
+    finally:
+        conn.close()
+
+def remove_item(item_id: int) -> dict:
+    """Delete an item from the TiDB items table by its numeric ID."""
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM items WHERE id = %s", (item_id,))
+            deleted = cursor.rowcount
+        conn.commit()
+        return {"status": "deleted" if deleted else "not_found", "id": item_id}
+    finally:
+        conn.close()
+
+# --- Web & API Routes ---
 @app.route("/")
 def index():
-    return send_from_directory(".", "index.html")
+    return send_from_directory(BASE_DIR, "index.html")
 
-@app.route("/health")
-def health():
-    return jsonify({"status": "ok", "service": "shahin-api", "database": "test"})
+@app.route("/agent", methods=["POST"])
+def ask_agent():
+    data = request.get_json(silent=True) or {}
+    prompt = (data.get("message") or "").strip()
+    if not prompt:
+        return jsonify({"error": "Message is required"}), 400
+
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        return jsonify({"error": "GEMINI_API_KEY is not set on Render"}), 500
+
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=(
+                    "You are Shahin, a helpful AI agent connected to a live TiDB database. "
+                    "Use your tools to read, add, update, or delete items whenever asked. "
+                    "Keep answers concise and clear."
+                ),
+                tools=[list_items, create_item, edit_item, remove_item],
+            ),
+        )
+        return jsonify({"reply": response.text})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 @app.route("/items", methods=["GET"])
 def get_items():
     try:
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute("SELECT * FROM items ORDER BY id DESC")
-                rows = cursor.fetchall()
-            return jsonify(rows)
-        finally:
-            conn.close()
+        return jsonify(list_items())
     except Exception:
         return jsonify({"error": "Failed to fetch items"}), 500
 
@@ -52,20 +121,9 @@ def add_item():
     details = (data.get("details") or "").strip()
     if not title:
         return jsonify({"error": "Field 'title' is required"}), 400
-
     try:
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    "INSERT INTO items (title, details) VALUES (%s, %s)",
-                    (title, details),
-                )
-                new_id = cursor.lastrowid
-            conn.commit()
-            return jsonify({"message": "Item added", "id": new_id}), 201
-        finally:
-            conn.close()
+        res = create_item(title, details)
+        return jsonify({"message": "Item added", "id": res["id"]}), 201
     except Exception:
         return jsonify({"error": "Failed to add item"}), 500
 
@@ -76,39 +134,21 @@ def update_item(item_id):
     details = (data.get("details") or "").strip()
     if not title:
         return jsonify({"error": "Field 'title' is required"}), 400
-
     try:
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    "UPDATE items SET title = %s, details = %s WHERE id = %s",
-                    (title, details, item_id),
-                )
-                updated = cursor.rowcount
-            conn.commit()
-            if updated == 0:
-                return jsonify({"error": "Item not found"}), 404
-            return jsonify({"message": "Item updated", "id": item_id})
-        finally:
-            conn.close()
+        res = edit_item(item_id, title, details)
+        if res["status"] == "not_found":
+            return jsonify({"error": "Item not found"}), 404
+        return jsonify({"message": "Item updated", "id": item_id})
     except Exception:
         return jsonify({"error": "Failed to update item"}), 500
 
 @app.route("/items/<int:item_id>", methods=["DELETE"])
 def delete_item(item_id):
     try:
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute("DELETE FROM items WHERE id = %s", (item_id,))
-                deleted = cursor.rowcount
-            conn.commit()
-            if deleted == 0:
-                return jsonify({"error": "Item not found"}), 404
-            return jsonify({"message": "Item deleted", "id": item_id})
-        finally:
-            conn.close()
+        res = remove_item(item_id)
+        if res["status"] == "not_found":
+            return jsonify({"error": "Item not found"}), 404
+        return jsonify({"message": "Item deleted", "id": item_id})
     except Exception:
         return jsonify({"error": "Failed to delete item"}), 500
 
