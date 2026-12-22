@@ -1,117 +1,174 @@
-import os
-import pymysql
-import certifi
-from flask import Flask, jsonify, request, send_from_directory
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shahin — TiDB Items Dashboard</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --text: #1e293b;
+      --muted: #64748b;
+      --border: #e2e8f0;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 2rem 1rem; }
+    .container { max-width: 820px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }
+    h1 { margin: 0; font-size: 1.5rem; }
+    .badge { background: #dcfce7; color: #166534; padding: 0.25rem 0.75rem; border-radius: 999px; font-size: 0.85rem; font-weight: 600; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+    .form-grid { display: grid; gap: 0.75rem; }
+    input, textarea { width: 100%; padding: 0.65rem 0.85rem; border: 1px solid var(--border); border-radius: 6px; font-size: 0.95rem; }
+    input:focus, textarea:focus { outline: none; border-color: var(--primary); }
+    .btn-row { display: flex; gap: 0.5rem; justify-content: flex-end; }
+    button { border: none; border-radius: 6px; padding: 0.55rem 1rem; font-size: 0.9rem; font-weight: 600; cursor: pointer; transition: 0.15s; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: #e2e8f0; color: var(--text); }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-danger:hover { background: var(--danger-hover); }
+    .btn-sm { padding: 0.35rem 0.7rem; font-size: 0.82rem; }
+    .item { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; padding: 1rem 0; border-bottom: 1px solid var(--border); }
+    .item:last-child { border-bottom: none; padding-bottom: 0; }
+    .item-title { font-weight: 600; font-size: 1.05rem; margin: 0 0 0.25rem; }
+    .item-details { color: var(--muted); margin: 0 0 0.35rem; white-space: pre-wrap; }
+    .item-meta { font-size: 0.78rem; color: #94a3b8; }
+    .actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
+    .empty { text-align: center; color: var(--muted); padding: 1.5rem 0; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Shahin — TiDB Items</h1>
+      <span class="badge" id="statusBadge">Connected</span>
+    </header>
 
-app = Flask(__name__)
+    <div class="card">
+      <h2 id="formHeading" style="margin-top:0;font-size:1.1rem;">Add New Item</h2>
+      <form id="itemForm" class="form-grid">
+        <input type="hidden" id="editId" />
+        <input type="text" id="titleInput" placeholder="Item title (required)" required />
+        <textarea id="detailsInput" rows="2" placeholder="Details (optional)"></textarea>
+        <div class="btn-row">
+          <button type="button" id="cancelEditBtn" class="btn-secondary" style="display:none;" onclick="resetForm()">Cancel</button>
+          <button type="submit" id="submitBtn" class="btn-primary">Add Item</button>
+        </div>
+      </form>
+    </div>
 
-def get_db_connection():
-    host = (os.environ.get("TIDB_HOST") or "").strip().replace("https://", "").replace("http://", "").split(":")[0]
-    port = int((os.environ.get("TIDB_PORT") or "4000").strip())
-    user = (os.environ.get("TIDB_USER") or "").strip()
-    password = (os.environ.get("TIDB_PASSWORD") or "").strip()
-    database = (os.environ.get("TIDB_DB_NAME") or "test").strip()
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
+        <h2 style="margin:0;font-size:1.1rem;">Saved Items</h2>
+        <button class="btn-secondary btn-sm" onclick="loadItems()">Refresh</button>
+      </div>
+      <div id="itemsList" class="empty">Loading items...</div>
+    </div>
+  </div>
 
-    return pymysql.connect(
-        host=host,
-        port=port,
-        user=user,
-        password=password,
-        database=database,
-        ssl={"ca": certifi.where()},
-        connect_timeout=10,
-        cursorclass=pymysql.cursors.DictCursor,
-    )
+  <script>
+    const form = document.getElementById("itemForm");
+    const editIdInput = document.getElementById("editId");
+    const titleInput = document.getElementById("titleInput");
+    const detailsInput = document.getElementById("detailsInput");
+    const submitBtn = document.getElementById("submitBtn");
+    const cancelEditBtn = document.getElementById("cancelEditBtn");
+    const formHeading = document.getElementById("formHeading");
+    const itemsList = document.getElementById("itemsList");
 
-@app.route("/")
-def index():
-    return send_from_directory(".", "index.html")
+    async function loadItems() {
+      try {
+        const res = await fetch("/items");
+        const items = await res.json();
+        if (!Array.isArray(items) || items.length === 0) {
+          itemsList.innerHTML = '<div class="empty">No items yet. Add one above!</div>';
+          return;
+        }
+        itemsList.innerHTML = items.map(item => `
+          <div class="item">
+            <div>
+              <div class="item-title">${escapeHtml(item.title)}</div>
+              <div class="item-details">${escapeHtml(item.details || "")}</div>
+              <div class="item-meta">ID: ${item.id} • ${item.created_at || ""}</div>
+            </div>
+            <div class="actions">
+              <button class="btn-secondary btn-sm" onclick='startEdit(${JSON.stringify(item)})'>Edit</button>
+              <button class="btn-danger btn-sm" onclick="deleteItem(${item.id})">Delete</button>
+            </div>
+          </div>
+        `).join("");
+      } catch (err) {
+        itemsList.innerHTML = '<div class="empty">Failed to load items.</div>';
+      }
+    }
 
-@app.route("/health")
-def health():
-    return jsonify({"status": "ok", "service": "shahin-api", "database": "test"})
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const id = editIdInput.value;
+      const payload = { title: titleInput.value.trim(), details: detailsInput.value.trim() };
+      if (!payload.title) return;
 
-@app.route("/items", methods=["GET"])
-def get_items():
-    try:
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute("SELECT * FROM items ORDER BY id DESC")
-                rows = cursor.fetchall()
-            return jsonify(rows)
-        finally:
-            conn.close()
-    except Exception:
-        return jsonify({"error": "Failed to fetch items"}), 500
+      submitBtn.disabled = true;
+      try {
+        const url = id ? `/items/${id}` : "/items";
+        const method = id ? "PUT" : "POST";
+        const res = await fetch(url, {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error("Request failed");
+        resetForm();
+        await loadItems();
+      } catch (err) {
+        alert("Error saving item.");
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
 
-@app.route("/items", methods=["POST"])
-def add_item():
-    data = request.get_json(silent=True) or {}
-    title = (data.get("title") or "").strip()
-    details = (data.get("details") or "").strip()
-    if not title:
-        return jsonify({"error": "Field 'title' is required"}), 400
+    function startEdit(item) {
+      editIdInput.value = item.id;
+      titleInput.value = item.title;
+      detailsInput.value = item.details || "";
+      formHeading.textContent = `Edit Item #${item.id}`;
+      submitBtn.textContent = "Save Changes";
+      cancelEditBtn.style.display = "inline-block";
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
 
-    try:
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    "INSERT INTO items (title, details) VALUES (%s, %s)",
-                    (title, details),
-                )
-                new_id = cursor.lastrowid
-            conn.commit()
-            return jsonify({"message": "Item added", "id": new_id}), 201
-        finally:
-            conn.close()
-    except Exception:
-        return jsonify({"error": "Failed to add item"}), 500
+    function resetForm() {
+      editIdInput.value = "";
+      form.reset();
+      formHeading.textContent = "Add New Item";
+      submitBtn.textContent = "Add Item";
+      cancelEditBtn.style.display = "none";
+    }
 
-@app.route("/items/<int:item_id>", methods=["PUT"])
-def update_item(item_id):
-    data = request.get_json(silent=True) or {}
-    title = (data.get("title") or "").strip()
-    details = (data.get("details") or "").strip()
-    if not title:
-        return jsonify({"error": "Field 'title' is required"}), 400
+    async function deleteItem(id) {
+      if (!confirm(`Delete item #${id}?`)) return;
+      try {
+        const res = await fetch(`/items/${id}`, { method: "DELETE" });
+        if (!res.ok) throw new Error("Delete failed");
+        await loadItems();
+      } catch (err) {
+        alert("Error deleting item.");
+      }
+    }
 
-    try:
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    "UPDATE items SET title = %s, details = %s WHERE id = %s",
-                    (title, details, item_id),
-                )
-                updated = cursor.rowcount
-            conn.commit()
-            if updated == 0:
-                return jsonify({"error": "Item not found"}), 404
-            return jsonify({"message": "Item updated", "id": item_id})
-        finally:
-            conn.close()
-    except Exception:
-        return jsonify({"error": "Failed to update item"}), 500
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[m]));
+    }
 
-@app.route("/items/<int:item_id>", methods=["DELETE"])
-def delete_item(item_id):
-    try:
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute("DELETE FROM items WHERE id = %s", (item_id,))
-                deleted = cursor.rowcount
-            conn.commit()
-            if deleted == 0:
-                return jsonify({"error": "Item not found"}), 404
-            return jsonify({"message": "Item deleted", "id": item_id})
-        finally:
-            conn.close()
-    except Exception:
-        return jsonify({"error": "Failed to delete item"}), 500
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
+    loadItems();
+  </script>
+</body>
+</html>
