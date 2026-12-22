@@ -44,18 +44,18 @@ def get_items():
 @app.route("/items", methods=["POST"])
 def add_item():
     data = request.get_json(silent=True) or {}
-    name = (data.get("name") or "").strip()
-    description = (data.get("description") or "").strip()
-    if not name:
-        return jsonify({"error": "Field 'name' is required"}), 400
+    title = (data.get("title") or "").strip()
+    details = (data.get("details") or "").strip()
+    if not title:
+        return jsonify({"error": "Field 'title' is required"}), 400
 
     try:
         conn = get_db_connection()
         try:
             with conn.cursor() as cursor:
                 cursor.execute(
-                    "INSERT INTO items (name, description) VALUES (%s, %s)",
-                    (name, description),
+                    "INSERT INTO items (title, details) VALUES (%s, %s)",
+                    (title, details),
                 )
                 new_id = cursor.lastrowid
             conn.commit()
@@ -68,18 +68,18 @@ def add_item():
 @app.route("/items/<int:item_id>", methods=["PUT"])
 def update_item(item_id):
     data = request.get_json(silent=True) or {}
-    name = (data.get("name") or "").strip()
-    description = (data.get("description") or "").strip()
-    if not name:
-        return jsonify({"error": "Field 'name' is required"}), 400
+    title = (data.get("title") or "").strip()
+    details = (data.get("details") or "").strip()
+    if not title:
+        return jsonify({"error": "Field 'title' is required"}), 400
 
     try:
         conn = get_db_connection()
         try:
             with conn.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE items SET name = %s, description = %s WHERE id = %s",
-                    (name, description, item_id),
+                    "UPDATE items SET title = %s, details = %s WHERE id = %s",
+                    (title, details, item_id),
                 )
                 updated = cursor.rowcount
             conn.commit()
@@ -111,3 +111,4 @@ def delete_item(item_id):
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
+
