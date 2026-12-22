@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Shahin — TiDB Items Dashboard</title>
+  <title>Shahin AI Agent — TiDB Dashboard</title>
   <style>
     :root {
       --bg: #f4f6f9;
@@ -11,7 +11,6 @@
       --primary: #2563eb;
       --primary-hover: #1d4ed8;
       --danger: #dc2626;
-      --danger-hover: #b91c1c;
       --text: #1e293b;
       --muted: #64748b;
       --border: #e2e8f0;
@@ -23,16 +22,20 @@
     h1 { margin: 0; font-size: 1.5rem; }
     .badge { background: #dcfce7; color: #166534; padding: 0.25rem 0.75rem; border-radius: 999px; font-size: 0.85rem; font-weight: 600; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+    .chat-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem; max-height: 240px; overflow-y: auto; margin-bottom: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }
+    .msg { padding: 0.55rem 0.8rem; border-radius: 8px; max-width: 85%; white-space: pre-wrap; font-size: 0.92rem; }
+    .msg-user { background: var(--primary); color: #fff; align-self: flex-end; }
+    .msg-bot { background: #e2e8f0; color: var(--text); align-self: flex-start; }
+    .chat-row { display: flex; gap: 0.5rem; }
     .form-grid { display: grid; gap: 0.75rem; }
     input, textarea { width: 100%; padding: 0.65rem 0.85rem; border: 1px solid var(--border); border-radius: 6px; font-size: 0.95rem; }
     input:focus, textarea:focus { outline: none; border-color: var(--primary); }
     .btn-row { display: flex; gap: 0.5rem; justify-content: flex-end; }
-    button { border: none; border-radius: 6px; padding: 0.55rem 1rem; font-size: 0.9rem; font-weight: 600; cursor: pointer; transition: 0.15s; }
+    button { border: none; border-radius: 6px; padding: 0.55rem 1rem; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
     .btn-primary { background: var(--primary); color: #fff; }
     .btn-primary:hover { background: var(--primary-hover); }
     .btn-secondary { background: #e2e8f0; color: var(--text); }
     .btn-danger { background: var(--danger); color: #fff; }
-    .btn-danger:hover { background: var(--danger-hover); }
     .btn-sm { padding: 0.35rem 0.7rem; font-size: 0.82rem; }
     .item { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; padding: 1rem 0; border-bottom: 1px solid var(--border); }
     .item:last-child { border-bottom: none; padding-bottom: 0; }
@@ -46,12 +49,23 @@
 <body>
   <div class="container">
     <header>
-      <h1>Shahin — TiDB Items</h1>
-      <span class="badge" id="statusBadge">Connected</span>
+      <h1>Shahin AI Agent</h1>
+      <span class="badge">TiDB + Gemini Online</span>
     </header>
 
     <div class="card">
-      <h2 id="formHeading" style="margin-top:0;font-size:1.1rem;">Add New Item</h2>
+      <h2 style="margin-top:0;font-size:1.1rem;">Chat with Shahin Agent</h2>
+      <div id="chatBox" class="chat-box">
+        <div class="msg msg-bot">Hi! Ask me to summarize your items, add a new item, edit one, or delete records from TiDB.</div>
+      </div>
+      <form id="chatForm" class="chat-row">
+        <input type="text" id="chatInput" placeholder="e.g., Add an item titled 'Launch App' with details 'Deploy AI agent'" required />
+        <button type="submit" id="chatSendBtn" class="btn-primary">Send</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2 id="formHeading" style="margin-top:0;font-size:1.1rem;">Manual Item Editor</h2>
       <form id="itemForm" class="form-grid">
         <input type="hidden" id="editId" />
         <input type="text" id="titleInput" placeholder="Item title (required)" required />
@@ -65,7 +79,7 @@
 
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;">
-        <h2 style="margin:0;font-size:1.1rem;">Saved Items</h2>
+        <h2 style="margin:0;font-size:1.1rem;">Live TiDB Items</h2>
         <button class="btn-secondary btn-sm" onclick="loadItems()">Refresh</button>
       </div>
       <div id="itemsList" class="empty">Loading items...</div>
@@ -73,6 +87,44 @@
   </div>
 
   <script>
+    const chatForm = document.getElementById("chatForm");
+    const chatInput = document.getElementById("chatInput");
+    const chatBox = document.getElementById("chatBox");
+    const chatSendBtn = document.getElementById("chatSendBtn");
+
+    function appendMsg(text, sender) {
+      const div = document.createElement("div");
+      div.className = `msg ${sender === "user" ? "msg-user" : "msg-bot"}`;
+      div.textContent = text;
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    chatForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const message = chatInput.value.trim();
+      if (!message) return;
+
+      appendMsg(message, "user");
+      chatInput.value = "";
+      chatSendBtn.disabled = true;
+
+      try {
+        const res = await fetch("/agent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message })
+        });
+        const data = await res.json();
+        appendMsg(data.reply || data.error || "No response", "bot");
+        await loadItems();
+      } catch (err) {
+        appendMsg("Network error contacting agent.", "bot");
+      } finally {
+        chatSendBtn.disabled = false;
+      }
+    });
+
     const form = document.getElementById("itemForm");
     const editIdInput = document.getElementById("editId");
     const titleInput = document.getElementById("titleInput");
@@ -140,13 +192,12 @@
       formHeading.textContent = `Edit Item #${item.id}`;
       submitBtn.textContent = "Save Changes";
       cancelEditBtn.style.display = "inline-block";
-      window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
     function resetForm() {
       editIdInput.value = "";
       form.reset();
-      formHeading.textContent = "Add New Item";
+      formHeading.textContent = "Manual Item Editor";
       submitBtn.textContent = "Add Item";
       cancelEditBtn.style.display = "none";
     }
