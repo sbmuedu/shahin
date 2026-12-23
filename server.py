@@ -200,7 +200,7 @@ def read_recent_emails(limit: int = 5, unread_only: bool = True) -> list:
     if not (user and pw):
         return [{"error": "GMAIL_USER or GMAIL_APP_PASSWORD is not configured on Render yet."}]
 
-    mail = imaplib.IMAP4_SSL("imap.gmail.com", timeout=15)
+    mail = imaplib.IMAP4_SSL("imap.gmail.com", timeout= 15)
     mail.login(user, pw)
     mail.select("inbox")
     criteria = "UNSEEN" if unread_only else "ALL"
