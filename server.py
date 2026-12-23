@@ -1,16 +1,32 @@
 import os
+import asyncio
+import imaplib
+import smtplib
+import email
+from email.header import decode_header
+from email.mime.text import MIMEText
+
 import requests
 import pymysql
 import certifi
 from flask import Flask, jsonify, request, send_from_directory
 from google import genai
 from google.genai import types
+from telethon import TelegramClient
+from telethon.sessions import StringSession
 
 app = Flask(__name__)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+
 def get_db_connection():
-    host = (os.environ.get("TIDB_HOST") or "").strip().replace("https://", "").replace("http://", "").split(":")[0]
+    host = (
+        (os.environ.get("TIDB_HOST") or "")
+        .strip()
+        .replace("https://", "")
+        .replace("http://", "")
+        .split(":")[0]
+    )
     port = int((os.environ.get("TIDB_PORT") or "4000").strip())
     user = (os.environ.get("TIDB_USER") or "").strip()
     password = (os.environ.get("TIDB_PASSWORD") or "").strip()
@@ -27,12 +43,14 @@ def get_db_connection():
         cursorclass=pymysql.cursors.DictCursor,
     )
 
+
 def is_authorized():
     expected = (os.environ.get("APP_PASSWORD") or "").strip()
     if not expected:
         return True
     provided = (request.headers.get("X-App-Password") or "").strip()
     return provided == expected
+
 
 @app.before_request
 def check_auth():
@@ -41,40 +59,53 @@ def check_auth():
     if not is_authorized():
         return jsonify({"error": "Unauthorized: Invalid or missing password"}), 401
 
-# --- AI Agent Database Tools ---
+
+# --- TiDB Database Tools ---
 def list_items() -> list:
     """Fetch all items currently saved in the TiDB items table."""
     conn = get_db_connection()
     try:
         with conn.cursor() as cursor:
-            cursor.execute("SELECT id, title, details, CAST(created_at AS CHAR) AS created_at FROM items ORDER BY id DESC")
+            cursor.execute(
+                "SELECT id, title, details, CAST(created_at AS CHAR) AS created_at "
+                "FROM items ORDER BY id DESC"
+            )
             return cursor.fetchall()
     finally:
         conn.close()
+
 
 def create_item(title: str, details: str = "") -> dict:
     """Insert a new item into the TiDB items table."""
     conn = get_db_connection()
     try:
         with conn.cursor() as cursor:
-            cursor.execute("INSERT INTO items (title, details) VALUES (%s, %s)", (title, details))
+            cursor.execute(
+                "INSERT INTO items (title, details) VALUES (%s, %s)",
+                (title, details),
+            )
             new_id = cursor.lastrowid
         conn.commit()
         return {"status": "created", "id": new_id, "title": title}
     finally:
         conn.close()
 
+
 def edit_item(item_id: int, title: str, details: str = "") -> dict:
     """Update an existing item's title and details by its numeric ID."""
     conn = get_db_connection()
     try:
         with conn.cursor() as cursor:
-            cursor.execute("UPDATE items SET title = %s, details = %s WHERE id = %s", (title, details, item_id))
+            cursor.execute(
+                "UPDATE items SET title = %s, details = %s WHERE id = %s",
+                (title, details, item_id),
+            )
             updated = cursor.rowcount
         conn.commit()
         return {"status": "updated" if updated else "not_found", "id": item_id}
     finally:
         conn.close()
+
 
 def remove_item(item_id: int) -> dict:
     """Delete an item from the TiDB items table by its numeric ID."""
@@ -88,6 +119,142 @@ def remove_item(item_id: int) -> dict:
     finally:
         conn.close()
 
+
+# --- Personal Telegram Tools (Telethon) ---
+def read_my_telegram_messages(chat_query: str = "", limit: int = 15) -> list:
+    """Read recent messages from your personal Telegram chats, channels, or a specific contact/channel name."""
+    api_id_raw = (os.environ.get("TG_API_ID") or "").strip()
+    api_hash = (os.environ.get("TG_API_HASH") or "").strip()
+    session_str = (os.environ.get("TG_SESSION_STRING") or "").strip()
+    if not (api_id_raw and api_hash and session_str):
+        return [{"error": "TG_API_ID, TG_API_HASH, or TG_SESSION_STRING is not configured on Render yet."}]
+
+    api_id = int(api_id_raw)
+
+    async def _fetch():
+        results = []
+        async with TelegramClient(StringSession(session_str), api_id, api_hash) as client:
+            if chat_query:
+                async for msg in client.iter_messages(chat_query, limit=limit):
+                    if msg.text:
+                        results.append({
+                            "chat": chat_query,
+                            "sender_id": msg.sender_id,
+                            "date": str(msg.date),
+                            "text": msg.text,
+                        })
+            else:
+                async for dialog in client.iter_dialogs(limit=5):
+                    async for msg in client.iter_messages(dialog.entity, limit=3):
+                        if msg.text:
+                            results.append({
+                                "chat": dialog.name,
+                                "date": str(msg.date),
+                                "text": msg.text,
+                            })
+        return results
+
+    return asyncio.run(_fetch())
+
+
+def send_telegram_to_target(target: str, text: str) -> dict:
+    """Send a summarized message from your personal Telegram account to a @username, phone number, or channel."""
+    api_id_raw = (os.environ.get("TG_API_ID") or "").strip()
+    api_hash = (os.environ.get("TG_API_HASH") or "").strip()
+    session_str = (os.environ.get("TG_SESSION_STRING") or "").strip()
+    if not (api_id_raw and api_hash and session_str):
+        return {"error": "TG_API_ID, TG_API_HASH, or TG_SESSION_STRING is not configured on Render yet."}
+
+    api_id = int(api_id_raw)
+
+    async def _send():
+        async with TelegramClient(StringSession(session_str), api_id, api_hash) as client:
+            await client.send_message(target, text)
+            return {"status": "sent", "target": target}
+
+    return asyncio.run(_send())
+
+
+def send_bot_notification(text: str, chat_id: str = "") -> dict:
+    """Send a message or summary directly to your Telegram chat via your Telegram Bot."""
+    bot_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    target_chat = (chat_id or os.environ.get("TELEGRAM_ALLOWED_CHAT_ID") or "").strip()
+    if not (bot_token and target_chat):
+        return {"error": "TELEGRAM_BOT_TOKEN or TELEGRAM_ALLOWED_CHAT_ID is not set."}
+
+    resp = requests.post(
+        f"https://api.telegram.org/bot{bot_token}/sendMessage",
+        json={"chat_id": target_chat, "text": text},
+        timeout=15,
+    )
+    if not resp.ok:
+        return {"error": f"Telegram API error {resp.status_code}: {resp.text}"}
+    return {"status": "sent", "chat_id": target_chat}
+
+
+# --- Gmail Tools (IMAP / SMTP) ---
+def read_recent_emails(limit: int = 5, unread_only: bool = True) -> list:
+    """Read recent emails from your Gmail inbox."""
+    user = (os.environ.get("GMAIL_USER") or "").strip()
+    pw = (os.environ.get("GMAIL_APP_PASSWORD") or "").strip()
+    if not (user and pw):
+        return [{"error": "GMAIL_USER or GMAIL_APP_PASSWORD is not configured on Render yet."}]
+
+    mail = imaplib.IMAP4_SSL("imap.gmail.com")
+    mail.login(user, pw)
+    mail.select("inbox")
+    criteria = "UNSEEN" if unread_only else "ALL"
+    _, data = mail.search(None, criteria)
+    mail_ids = data[0].split()[-limit:]
+    emails = []
+    for num in reversed(mail_ids):
+        _, msg_data = mail.fetch(num, "(RFC822)")
+        msg = email.message_from_bytes(msg_data[0][1])
+        subj_parts = decode_header(msg["Subject"] or "")
+        subj, enc = subj_parts[0]
+        if isinstance(subj, bytes):
+            subj = subj.decode(enc or "utf-8", errors="ignore")
+        body = ""
+        if msg.is_multipart():
+            for part in msg.walk():
+                if part.get_content_type() == "text/plain":
+                    payload = part.get_payload(decode=True)
+                    if payload:
+                        body = payload.decode("utf-8", errors="ignore")
+                    break
+        else:
+            payload = msg.get_payload(decode=True)
+            if payload:
+                body = payload.decode("utf-8", errors="ignore")
+        emails.append({
+            "from": msg.get("From"),
+            "subject": subj,
+            "date": msg.get("Date"),
+            "snippet": body[:1200],
+        })
+    mail.logout()
+    return emails
+
+
+def send_email_reply(to_email: str, subject: str, body: str) -> dict:
+    """Send an email or reply to a recipient via Gmail."""
+    user = (os.environ.get("GMAIL_USER") or "").strip()
+    pw = (os.environ.get("GMAIL_APP_PASSWORD") or "").strip()
+    if not (user and pw):
+        return {"error": "GMAIL_USER or GMAIL_APP_PASSWORD is not configured on Render yet."}
+
+    msg = MIMEText(body, _charset="utf-8")
+    msg["Subject"] = subject
+    msg["From"] = user
+    msg["To"] = to_email
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+        server.login(user, pw)
+        server.send_message(msg)
+    return {"status": "sent", "to": to_email, "subject": subject}
+
+
+# --- AI Agent Runner ---
 def run_shahin_agent(prompt: str, history: list = None) -> str:
     api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
     if not api_key:
@@ -108,23 +275,37 @@ def run_shahin_agent(prompt: str, history: list = None) -> str:
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=(
-                "You are Shahin, a helpful AI agent connected to a live TiDB database. "
-                "Use your tools to read, add, update, or delete items whenever asked. "
-                "Keep answers concise and clear."
+                "You are Shahin, a helpful personal AI agent connected to a live TiDB database, "
+                "Gmail, and Telegram. Use your tools to read, add, update, or delete TiDB items, "
+                "read and summarize emails or Telegram messages, send summaries to Telegram users/channels "
+                "or via your Telegram bot, and reply to emails when requested. Keep answers concise and clear."
             ),
-            tools=[list_items, create_item, edit_item, remove_item],
+            tools=[
+                list_items,
+                create_item,
+                edit_item,
+                remove_item,
+                read_my_telegram_messages,
+                send_telegram_to_target,
+                send_bot_notification,
+                read_recent_emails,
+                send_email_reply,
+            ],
         ),
     )
     return response.text or "Done."
+
 
 # --- Web, API & Telegram Routes ---
 @app.route("/")
 def index():
     return send_from_directory(BASE_DIR, "index.html")
 
+
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "service": "shahin-api", "database": "test"})
+
 
 @app.route("/telegram", methods=["POST"])
 def telegram_webhook():
@@ -147,9 +328,8 @@ def telegram_webhook():
             reply_text = f"Agent error: {str(e)}"
 
     try:
-        tg_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
         resp = requests.post(
-            tg_url,
+            f"https://api.telegram.org/bot{bot_token}/sendMessage",
             json={"chat_id": chat_id, "text": reply_text},
             timeout=15,
         )
@@ -159,6 +339,7 @@ def telegram_webhook():
         print("Telegram request exception:", str(e))
 
     return jsonify({"ok": True})
+
 
 @app.route("/agent", methods=["POST"])
 def ask_agent():
@@ -173,12 +354,14 @@ def ask_agent():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+
 @app.route("/items", methods=["GET"])
 def get_items():
     try:
         return jsonify(list_items())
     except Exception:
         return jsonify({"error": "Failed to fetch items"}), 500
+
 
 @app.route("/items", methods=["POST"])
 def add_item():
@@ -192,6 +375,7 @@ def add_item():
         return jsonify({"message": "Item added", "id": res["id"]}), 201
     except Exception:
         return jsonify({"error": "Failed to add item"}), 500
+
 
 @app.route("/items/<int:item_id>", methods=["PUT"])
 def update_item(item_id):
@@ -208,6 +392,7 @@ def update_item(item_id):
     except Exception:
         return jsonify({"error": "Failed to update item"}), 500
 
+
 @app.route("/items/<int:item_id>", methods=["DELETE"])
 def delete_item(item_id):
     try:
@@ -217,6 +402,7 @@ def delete_item(item_id):
         return jsonify({"message": "Item deleted", "id": item_id})
     except Exception:
         return jsonify({"error": "Failed to delete item"}), 500
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
