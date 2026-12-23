@@ -235,8 +235,31 @@ def read_recent_emails(limit: int = 5, unread_only: bool = True) -> list:
     mail.logout()
     return emails
 
-
 def send_email_reply(to_email: str, subject: str, body: str) -> dict:
+    """Send an email or reply to a recipient over HTTPS."""
+    resend_key = (os.environ.get("RESEND_API_KEY") or "").strip()
+    if not resend_key:
+        return {"error": "RESEND_API_KEY is not set on Render. Render free tier blocks outbound SMTP ports 465/587."}
+
+    resp = requests.post(
+        "https://resend.com",
+        headers={
+            "Authorization": f"Bearer {resend_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "from": "Shahin Agent <onboarding@resend.dev>",
+            "to": [to_email],
+            "subject": subject,
+            "text": body,
+        },
+        timeout=15,
+    )
+    if not resp.ok:
+        return {"error": f"Email API error {resp.status_code}: {resp.text}"}
+    return {"status": "sent", "to": to_email, "subject": subject}
+
+def send_email_reply_old(to_email: str, subject: str, body: str) -> dict:
     """Send an email or reply to a recipient via Gmail."""
     user = (os.environ.get("GMAIL_USER") or "").strip()
     pw = (os.environ.get("GMAIL_APP_PASSWORD") or "").strip()
