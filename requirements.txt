@@ -7,3 +7,4 @@ cryptography
 certifi
 google-genai
 requests
+telethon
